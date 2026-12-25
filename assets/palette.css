@@ -1,0 +1,36 @@
+/* The catalogue site's palette and base styles, for circuit graph pages outside the site. */
+:root {
+  color-scheme: dark;
+  --bg: #101824;
+  --panel: #1b2636;
+  --panel-strong: #212e41;
+  --ink: #e3eaf4;
+  --muted: #a3b0c2;
+  --heading: #e3ca91;
+  --accent: #aabceb;
+  --accent-soft: rgba(170, 188, 235, 0.13);
+  --line: #35465b;
+  --line-strong: #4a5f7a;
+  --green: #8fc7a0;
+  --yellow: #e5c76b;
+  --red: #e07a6b;
+  --orange: #e8a27a;
+  --violet: #c1a7e6;
+  --teal: #7cc4c4;
+  --white: #e3eaf4;
+  --mono: "DejaVu Sans Mono", Consolas, monospace;
+  --sans: "Inter", "Segoe UI", "Noto Sans", sans-serif;
+  --serif: Georgia, "Times New Roman", serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-width: 300px; background: var(--bg); color: var(--ink); font: 15px/1.6 var(--sans); }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--heading); outline-offset: 3px; }
+h1 { margin: 0; font-weight: 400; line-height: 1.2; font-family: var(--serif); color: var(--heading); }
+main.cg-standalone { max-width: 1120px; margin: 0 auto; padding: 0 28px 24px; }
+.crumbs { font-size: 13px; color: var(--muted); }
+.crumbs a { color: var(--muted); }
+.cg-tex { font-family: var(--mono); font-size: 0.95em; }
+@media (max-width: 760px) { main.cg-standalone { padding: 0 16px 24px; } }

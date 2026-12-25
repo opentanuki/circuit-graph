@@ -1,0 +1,102 @@
+"""Layout and SVG of circuit drawings, from programs parsed by the database's checker."""
+
+import re
+import unittest
+
+from helpers import needs_database, checker
+import drawing
+
+KARATSUBA = """input a0 a1
+input b0 b1
+output c0 c1
+p = a0 * b0
+q = a1 * b1
+sa = a0 + a1
+sb = b0 + b1
+r = sa * sb
+c0 = p - q
+c1 = r - p - q
+"""
+SQUARE = """input a b
+output s t
+aa = a * a
+ab = a * b
+t2 = 2*ab
+s = aa - t2
+t = -ab
+"""
+
+
+@needs_database
+class Layout(unittest.TestCase):
+    def setUp(self):
+        self.circuits = checker()
+
+    def laid_out(self, text):
+        program = self.circuits.parse(text)
+        analysis = self.circuits.analyze(program)
+        return program, analysis, drawing.layout(program, analysis, self.circuits)
+
+    def test_bilinear_bands(self):
+        program, analysis, (nodes, edges, chains, width, height, row) = self.laid_out(KARATSUBA)
+        self.assertTrue(analysis.bilinear)
+        products = [n for n in nodes.values() if n.kind == "product"]
+        # all products share one row below the linear forms, and the outputs are at the bottom
+        self.assertEqual({n.layer for n in products}, {row})
+        self.assertGreater(min(n.layer for n in nodes.values() if n.kind == "output"), row)
+        # the first input is on the left of the second
+        inputs = {n.key: n for n in nodes.values() if n.kind == "input"}
+        self.assertLess(max(inputs[k].x for k in ("a0", "a1")), min(inputs[k].x for k in ("b0", "b1")))
+        sa = next(n for n in nodes.values() if n.key == "sa")
+        sb = next(n for n in nodes.values() if n.key == "sb")
+        self.assertLess(sa.x, sb.x)
+
+    def test_long_edges_pass_through_every_layer(self):
+        program, analysis, (nodes, edges, chains, width, height, row) = self.laid_out(KARATSUBA)
+        for chain in chains:
+            layers = [nodes[n].layer for n in chain]
+            self.assertEqual(layers, list(range(layers[0], layers[0] + len(layers))))
+        # nodes in one layer never overlap
+        for layer in {n.layer for n in nodes.values()}:
+            row_nodes = sorted((n for n in nodes.values() if n.layer == layer), key=lambda n: n.x)
+            for a, b in zip(row_nodes, row_nodes[1:]):
+                self.assertGreaterEqual(b.x - a.x, (a.width + b.width) / 2)
+
+    def test_general_layout(self):
+        program, analysis, (nodes, edges, chains, width, height, row) = self.laid_out(SQUARE)
+        self.assertFalse(analysis.bilinear)
+        self.assertIsNone(row)
+        kinds = {n.key: n.kind for n in nodes.values() if n.key and n.kind != "output"}
+        self.assertEqual((kinds["aa"], kinds["t2"], kinds["s"], kinds["t"]), ("product", "scale", "add", "add"))
+
+    def test_svg_links_nodes_to_lines(self):
+        program = self.circuits.parse(KARATSUBA)
+        svg, rules = drawing.svg(program, self.circuits.analyze(program), self.circuits, "Karatsuba")
+        self.assertIn('<a class="cg-node cg-product" id="n8" href="#L8"><title>r = sa * sb</title>', svg)
+        self.assertIn('id="n-out1" href="#L10"', svg)
+        # c0 = p - q and c1 = r - p - q subtract three terms, each marked where its edge enters
+        self.assertEqual(svg.count('class="cg-sign"'), 3)
+        self.assertIn("body:not(.cg-live):has(#n8:target,#L8:target) #n8 .cg-shape", rules)
+        self.assertIn("body:not(.cg-live):has(#n8:target,#L8:target) .e-n8", rules)
+        self.assertNotRegex(svg, r"#[0-9a-fA-F]{6}")
+
+    def test_band_summary_above_the_limit(self):
+        lines = ["input x", "input y", "output z", "p0 = x * y"]
+        lines += [f"p{i} = p{i - 1} + x" for i in range(1, drawing.FULL_GRAPH_LIMIT + 2)]
+        lines.append(f"z = p{drawing.FULL_GRAPH_LIMIT + 1}")
+        program = self.circuits.parse("\n".join(lines) + "\n")
+        self.assertGreater(len(program.lines), drawing.FULL_GRAPH_LIMIT)
+        summary = drawing.summary_svg(program, self.circuits.analyze(program), self.circuits, "Chain")
+        self.assertIn("Inputs", summary)
+        self.assertIn("Outputs", summary)
+        self.assertNotIn("<a ", summary)
+
+    def test_key(self):
+        key = drawing.key()
+        for kind in ("input", "add", "product", "scale", "output"):
+            self.assertIn(f"cg-swatch cg-{kind}", key)
+        self.assertEqual(len(re.findall("<li>", key)), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

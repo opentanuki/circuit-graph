@@ -25,6 +25,17 @@ t2 = 2*ab
 s = aa - t2
 t = -ab
 """
+# a reciprocal, a quotient, a fused multiply-add, and a constant
+EXTENDED = """input x y
+constant one = 1
+output f g
+n = x + y
+i = 1 / n
+q = x / n
+p = y * i
+f = fma(p, y, q)
+g = f - one/2
+"""
 
 
 @needs_database
@@ -96,6 +107,57 @@ class Layout(unittest.TestCase):
         for kind in ("input", "add", "product", "scale", "output"):
             self.assertIn(f"cg-swatch cg-{kind}", key)
         self.assertEqual(len(re.findall("<li>", key)), 6)
+
+    def test_divisions_fused_gates_and_constants(self):
+        program, analysis, (nodes, edges, chains, width, height, row) = self.laid_out(EXTENDED)
+        kinds = {n.key: n.kind for n in nodes.values() if n.kind not in ("output", "dummy")}
+        self.assertEqual((kinds["n"], kinds["i"], kinds["q"], kinds["f"], kinds["one"]),
+                         ("add", "divide", "divide", "fma", "constant"))
+        by_key = {n.key: n for n in nodes.values() if n.kind != "output"}
+        self.assertEqual((by_key["i"].label, by_key["q"].label, by_key["f"].label, by_key["one"].label),
+                         ("1/x", "÷", "×+", "1"))
+        # the constant is a source just above its first use rather than in the top row
+        self.assertEqual(by_key["one"].layer, by_key["g"].layer - 1)
+        self.assertGreater(by_key["one"].layer, 0)
+        roles = {(e[0], e[1]): e[3] for e in edges}
+        self.assertEqual(roles[("n-x", by_key["q"].id)], None)
+        self.assertEqual(roles[(by_key["n"].id, by_key["q"].id)], "divisor")
+        self.assertEqual(roles[(by_key["q"].id, by_key["f"].id)], "addend")
+        # the divisor and the addend enter their nodes last, on the right
+        entries = drawing.entry_points(nodes, chains, edges)
+        for target, special in (("q", "divisor"), ("f", "addend")):
+            incoming = [k for k, e in enumerate(edges) if e[1] == by_key[target].id]
+            last = max(incoming, key=lambda k: entries[k][0])
+            self.assertEqual(edges[last][3], special)
+
+    def test_svg_of_the_new_kinds(self):
+        program = self.circuits.parse(EXTENDED)
+        svg, rules = drawing.svg(program, self.circuits.analyze(program), self.circuits, "Extended")
+        for kind in ("divide", "fma", "constant"):
+            self.assertIn(f'class="cg-node cg-{kind}"', svg)
+        # a hexagon has six corners and an octagon eight
+        shapes = dict(re.findall(r'class="cg-node cg-(divide|fma)"[^>]*>.*?<polygon class="cg-shape" points="([^"]*)"',
+                                 svg))
+        self.assertEqual((len(shapes["divide"].split()), len(shapes["fma"].split())), (6, 8))
+        self.assertIn('<title>constant one = 1</title>', svg)
+        self.assertEqual(svg.count("cg-edge cg-divisor"), 2)
+        self.assertEqual(svg.count("cg-edge cg-addend"), 1)
+        self.assertIn("body:not(.cg-live):has(#n-one:target,#L2:target) #n-one .cg-shape", rules)
+        self.assertNotRegex(svg, r"#[0-9a-fA-F]{6}")
+        key = drawing.key(*drawing.build(program, self.circuits))
+        for kind in ("constant", "fma", "divide"):
+            self.assertIn(f"cg-swatch cg-{kind}", key)
+        self.assertIn("Divisor", key)
+        self.assertIn("Added term", key)
+
+    def test_summary_of_the_new_kinds(self):
+        program = self.circuits.parse(EXTENDED)
+        summary = drawing.summary_svg(program, self.circuits.analyze(program), self.circuits, "Extended")
+        self.assertIn("2 divisions<", summary)
+        self.assertIn("1 fused multiply-add<", summary)
+        self.assertIn("1 constant<", summary)
+        bands = re.findall(r'class="cg-band-label"[^>]*>([^<]*)<', summary)
+        self.assertEqual(bands, ["Inputs", "Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Outputs"])
 
 
 if __name__ == "__main__":

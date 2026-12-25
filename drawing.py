@@ -3,7 +3,9 @@
 A circuit of at most FULL_GRAPH_LIMIT operations is drawn node by node with its inputs at the top and its outputs at
 the bottom. A bilinear circuit is drawn in three bands: the linear forms of the first input on the left and of the
 second on the right, all products in one row, and the combinations of the products below them. Any other circuit is
-layered by the longest path from the inputs. Long edges pass through dummy points, one in each layer they cross, so
+layered by the longest path from the inputs, and each constant is a small source in the layer just above its first
+use. Divisions are hexagons and fused multiply-adds octagons, and the divisor of a quotient and the addend of a fused
+multiply-add enter their node last, on dashed and dotted edges. Long edges pass through dummy points, one in each layer they cross, so
 that no edge runs through a node, and barycenter sweeps order each layer to reduce crossings. A larger circuit is
 summarized by the number of operations of each kind in each band.
 
@@ -27,9 +29,12 @@ NODE_GAP = 20
 DUMMY_GAP = 9
 GROUP_GAP = 34
 SIZES = {"input": (40, 22), "output": (40, 22), "add": (22, 22), "product": (22, 22), "scale": (30, 20),
-         "dummy": (0, 0)}
-KINDS = {"input": "Input", "add": "Addition or subtraction", "product": "Product of two values",
-         "scale": "Multiplication by a constant", "output": "Output"}
+         "constant": (28, 16), "divide": (30, 24), "fma": (26, 26), "dummy": (0, 0)}
+KINDS = {"input": "Input", "constant": "Constant", "add": "Addition or subtraction", "product": "Product of two values",
+         "scale": "Multiplication by a constant", "fma": "Fused multiply-add", "divide": "Division",
+         "output": "Output"}
+# the operand that enters a node last, on an edge of its own style
+ROLES = {"divisor": "cg-divisor", "addend": "cg-addend"}
 VULGAR = {Fraction(1, 2): "½", Fraction(1, 3): "⅓", Fraction(2, 3): "⅔", Fraction(1, 4): "¼", Fraction(3, 4): "¾",
           Fraction(1, 8): "⅛"}
 
@@ -40,6 +45,12 @@ def factor_label(c):
     if c in VULGAR:
         return VULGAR[c]
     return f"×{c.numerator}" if c.denominator == 1 else f"×{c.numerator}/{c.denominator}"
+
+
+def value_label(c):
+    """The label of a constant, such as 1 or ½."""
+    c = Fraction(c)
+    return VULGAR.get(c, str(c))
 
 
 class Node:
@@ -53,7 +64,9 @@ class Node:
 
 
 def build(program, circuits):
-    """Nodes and edges of a program. A copy y = x adds no node, and each output gets a box of its own."""
+    """Nodes and edges of a program. A copy y = x adds no node, and each output gets a box of its own. An edge is a
+    list [source, target, weight, role], where the role marks the divisor of a quotient and the addend of a fused
+    multiply-add and is None otherwise."""
     nodes, edges, alias = {}, [], {}
     defining = {line.name: line for line in program.lines}
     for group, names in enumerate(program.inputs):
@@ -62,22 +75,40 @@ def build(program, circuits):
                         group=group, key=name)
             nodes[node.id] = node
             alias[name] = node.id
+    for name, value in getattr(program, "constants", {}).items():
+        number = program.constant_lines[name]
+        node = Node(f"n-{name}", "constant", value_label(value), f"constant {name} = {value}", f"#L{number}", number,
+                    group=len(program.inputs), key=name)
+        nodes[node.id] = node
+        alias[name] = node.id
     for line in program.lines:
         if line.is_copy:
             alias[line.name] = alias[line.terms[0][1]]
             continue
         nid = f"n{line.number}"
-        if line.is_product:
+        kind = getattr(line, "kind", "product" if line.is_product else "combination")
+        if kind in ("quotient", "reciprocal"):
+            label = "÷" if kind == "quotient" else "1/x"
+            node = Node(nid, "divide", label, line.text, f"#L{line.number}", line.number, key=line.name)
+            if kind == "quotient":
+                edges.append([alias[line.args[0]], nid, Fraction(1), None])
+            edges.append([alias[line.args[-1]], nid, Fraction(1), "divisor"])
+        elif kind == "fma":
+            node = Node(nid, "fma", "×+", line.text, f"#L{line.number}", line.number, key=line.name)
+            x, y, w = line.args
+            edges += [[alias[x], nid, Fraction(1), None], [alias[y], nid, Fraction(1), None],
+                      [alias[w], nid, Fraction(1), "addend"]]
+        elif line.is_product:
             node = Node(nid, "product", "×", line.text, f"#L{line.number}", line.number, key=line.name)
             if line.coefficient != 1:
                 node.badge = ("−" if line.coefficient < 0 else "") + (factor_label(line.coefficient)
                                                                       if abs(line.coefficient) != 1 else "")
             for factor in line.factors:
-                edges.append([alias[factor], nid, Fraction(1)])
+                edges.append([alias[factor], nid, Fraction(1), None])
         elif len(line.terms) == 1 and abs(line.terms[0][0]) != 1:
             c, name = line.terms[0]
             node = Node(nid, "scale", factor_label(c), line.text, f"#L{line.number}", line.number, key=line.name)
-            edges.append([alias[name], nid, Fraction(1 if c > 0 else -1)])
+            edges.append([alias[name], nid, Fraction(1 if c > 0 else -1), None])
         else:
             label = "+" if len(line.terms) > 1 else "−"
             node = Node(nid, "add", label, line.text, f"#L{line.number}", line.number, key=line.name)
@@ -85,7 +116,7 @@ def build(program, circuits):
             node.width = node.height = 22 + 6 * max(0, len(line.terms) - 2)
             for c, name in line.terms:
                 # a lone negation shows its sign inside the circle
-                edges.append([alias[name], nid, Fraction(c) if len(line.terms) > 1 else Fraction(1)])
+                edges.append([alias[name], nid, Fraction(c) if len(line.terms) > 1 else Fraction(1), None])
         nodes[nid] = node
         alias[line.name] = nid
     for j, name in enumerate(program.outputs):
@@ -94,14 +125,15 @@ def build(program, circuits):
         title = f"output {name}" + (f": {line.text}" if line and line.is_copy else "")
         node = Node(f"n-out{j}", "output", name, title, href, key=name)
         nodes[node.id] = node
-        edges.append([alias[name], node.id, Fraction(1)])
+        edges.append([alias[name], node.id, Fraction(1), None])
     return nodes, edges
 
 
 def assign_layers(nodes, edges, bands):
-    preds = defaultdict(list)
-    for u, v, _ in edges:
+    preds, succs = defaultdict(list), defaultdict(list)
+    for u, v, *_ in edges:
         preds[v].append(u)
+        succs[u].append(v)
     order = list(nodes)
     if bands:
         encoding = 0
@@ -125,9 +157,19 @@ def assign_layers(nodes, edges, bands):
         return row
     for nid in order:
         node = nodes[nid]
-        if node.kind not in ("input", "output"):
+        if node.kind not in ("input", "constant", "output"):
             node.layer = 1 + max(nodes[p].layer for p in preds[nid])
+    lift_constants(nodes, succs)
     return None
+
+
+def lift_constants(nodes, succs):
+    """Move each constant from the top layer to the layer just above its first use, which an output does not count
+    as, so that it stays a short source beside the operations that read it."""
+    for nid, node in nodes.items():
+        if node.kind == "constant":
+            users = [nodes[s].layer for s in succs[nid] if nodes[s].kind != "output"]
+            node.layer = max(0, min(users) - 1) if users else 0
 
 
 def isotonic(desired, gaps, weights):
@@ -161,7 +203,7 @@ def layout(program, analysis, circuits):
             node.layer = bottom
     # dummy points carry long edges through the layers between their ends
     chains = []
-    for index, (u, v, c) in enumerate(edges):
+    for index, (u, v, *_) in enumerate(edges):
         chain = [u]
         for layer in range(nodes[u].layer + 1, nodes[v].layer):
             dummy = Node(f"d{index}-{layer}", "dummy", "", "", "")
@@ -234,15 +276,16 @@ def y_of(node):
     return MARGIN + 12 + node.layer * LAYER_GAP
 
 
-def entry_points(nodes, chains):
-    """Where each edge enters its target, spread over the top of the shape in the order of the edges' sources."""
+def entry_points(nodes, chains, edges=None):
+    """Where each edge enters its target, spread over the top of the shape in the order of the edges' sources, except
+    that the divisor of a quotient and the addend of a fused multiply-add enter last, on the right."""
     incoming = defaultdict(list)
     for index, chain in enumerate(chains):
         incoming[chain[-1]].append(index)
     points = {}
     for nid, indices in incoming.items():
         node = nodes[nid]
-        indices.sort(key=lambda i: nodes[chains[i][-2]].x)
+        indices.sort(key=lambda i: (bool(edges and edges[i][3]), nodes[chains[i][-2]].x))
         k = len(indices)
         for rank, index in enumerate(indices):
             t = 0 if k == 1 else rank / (k - 1) - 0.5
@@ -301,13 +344,28 @@ def bezier(p0, p1, t):
             s ** 3 * y0 + 3 * s * s * t * c0[1] + 3 * s * t * t * c1[1] + t ** 3 * y1)
 
 
+def polygon(points):
+    return '<polygon class="cg-shape" points="' + " ".join(f"{px:.1f},{py:.1f}" for px, py in points) + '"/>'
+
+
 def shape(node):
     x, y, w, h = node.x, y_of(node), node.width, node.height
     if node.kind == "add":
         return f'<circle class="cg-shape" cx="{x:.1f}" cy="{y:.1f}" r="{w / 2:.1f}"/>'
     if node.kind == "scale":
-        return (f'<polygon class="cg-shape" points="{x:.1f},{y - h / 2:.1f} {x + w / 2:.1f},{y:.1f} '
-                f'{x:.1f},{y + h / 2:.1f} {x - w / 2:.1f},{y:.1f}"/>')
+        return polygon([(x, y - h / 2), (x + w / 2, y), (x, y + h / 2), (x - w / 2, y)])
+    if node.kind == "divide":
+        # a hexagon with flat top and bottom
+        return polygon([(x - w / 2, y), (x - w / 4, y - h / 2), (x + w / 4, y - h / 2), (x + w / 2, y),
+                        (x + w / 4, y + h / 2), (x - w / 4, y + h / 2)])
+    if node.kind == "fma":
+        # an octagon, between the square of a product and the circle of an addition
+        a, b = w / 2, w * 0.207
+        return polygon([(x - b, y - a), (x + b, y - a), (x + a, y - b), (x + a, y + b), (x + b, y + a),
+                        (x - b, y + a), (x - a, y + b), (x - a, y - b)])
+    if node.kind == "constant":
+        return (f'<rect class="cg-shape" x="{x - w / 2:.1f}" y="{y - h / 2:.1f}" width="{w}" height="{h}" '
+                f'rx="{h / 2:.1f}"/>')
     radius = 7 if node.kind == "input" else 2
     return (f'<rect class="cg-shape" x="{x - w / 2:.1f}" y="{y - h / 2:.1f}" width="{w}" height="{h}" '
             f'rx="{radius}"/>')
@@ -328,7 +386,7 @@ def diamond(x, y, label, extra=""):
 def svg(program, analysis, circuits, title):
     """The full drawing of a circuit as inline SVG, with the style rules that link its nodes to the program lines."""
     nodes, edges, chains, width, height, row = layout(program, analysis, circuits)
-    entries, exits = entry_points(nodes, chains), exit_points(nodes, chains)
+    entries, exits = entry_points(nodes, chains, edges), exit_points(nodes, chains)
     paths, marks, placed = [], [], []
     for node in nodes.values():
         if node.kind != "dummy":
@@ -337,10 +395,11 @@ def svg(program, analysis, circuits, title):
     def free(x, y, w, h):
         return all(abs(x - a) >= w + b or abs(y - c) >= h + d for a, c, b, d in placed)
 
-    for index, ((u, v, c), chain) in enumerate(zip(edges, chains)):
+    for index, ((u, v, c, role), chain) in enumerate(zip(edges, chains)):
         points = [exits[index]] + [(nodes[d].x, y_of(nodes[d])) for d in chain[1:-1]]
         points.append(entries[index])
-        paths.append(f'<path class="cg-edge e-{u} e-{v}" d="{curve(points)}"/>')
+        style = f" {ROLES[role]}" if role else ""
+        paths.append(f'<path class="cg-edge{style} e-{u} e-{v}" d="{curve(points)}"/>')
         if abs(c) != 1:
             # the diamond sits on the last stretch of its edge, where it overlaps no node or other diamond
             spots = [bezier(points[-2], points[-1], t) for t in SPOTS]
@@ -370,7 +429,8 @@ def svg(program, analysis, circuits, title):
         badge = ""
         if node.badge:
             badge = diamond(x + 15, y + 12, node.badge, " cg-badge")
-        label_class = "cg-label" if node.kind in ("input", "output") else "cg-label cg-symbol"
+        label_class = {"input": "cg-label", "output": "cg-label", "constant": "cg-label cg-small"}.get(
+            node.kind, "cg-label cg-symbol" if len(node.label) < 3 else "cg-label cg-small")
         shapes.append(f'<a class="cg-node cg-{node.kind}" id="{node.id}" href="{node.href}">'
                       f'<title>{escape(node.title)}</title>{shape(node)}'
                       f'<text class="{label_class}" x="{x:.1f}" y="{y:.1f}">{escape(node.label)}</text>{badge}</a>')
@@ -421,19 +481,19 @@ def summary_svg(program, analysis, circuits, title):
         assign_layers(nodes, edges, None)
         depth = max((n.layer for n in nodes.values() if n.kind != "output"), default=0)
         size = max(1, -(-depth // 24))
-        order = ["Inputs"]
+        steps = {}
         for node in nodes.values():
-            if node.kind == "input":
+            if node.layer == 0 and node.kind in ("input", "constant"):
                 band = "Inputs"
             elif node.kind == "output":
                 band = "Outputs"
             else:
                 first = (node.layer - 1) // size * size + 1
                 band = f"Steps {first}–{min(first + size - 1, depth)}" if size > 1 else f"Step {first}"
+                steps[band] = first
             rows[band][node.kind] += 1
-            if band not in order and band != "Outputs":
-                order.append(band)
-        order.append("Outputs")
+        # constants come before the operations among the nodes, so the steps are ordered by their first layer
+        order = ["Inputs", *sorted(steps, key=steps.get), "Outputs"]
     order = [band for band in order if band in rows]
     widest = max(sum(rows[b].values()) for b in order)
     label_width, bar_width, row_height = 120, 520, 26
@@ -442,7 +502,7 @@ def summary_svg(program, analysis, circuits, title):
         y = MARGIN + i * row_height
         parts.append(f'<text class="cg-band-label" x="{label_width - 10}" y="{y + 9}">{escape(band)}</text>')
         x = label_width
-        for kind in ("input", "scale", "add", "product", "output"):
+        for kind in ("input", "constant", "scale", "add", "product", "fma", "divide", "output"):
             n = rows[band].get(kind, 0)
             if not n:
                 continue
@@ -458,17 +518,30 @@ def summary_svg(program, analysis, circuits, title):
             f'{"".join(parts)}</svg>')
 
 
-def key():
-    """The key to the shapes, overlaid on the corner of the drawing, with swatches colored like the periodic table's."""
+def key(nodes=None, edges=None):
+    """The key to the shapes, overlaid on the corner of the drawing, with swatches colored like the periodic table's.
+    The shapes of every circuit are always listed, and constants, divisions, fused multiply-adds, divisors, and
+    addends only when the drawing has them."""
     samples = {
         "input": '<rect class="cg-shape" x="1" y="4" width="20" height="12" rx="4"/>',
+        "constant": '<rect class="cg-shape" x="3" y="5" width="16" height="10" rx="5"/>',
         "add": '<circle class="cg-shape" cx="11" cy="10" r="7"/>',
         "product": '<rect class="cg-shape" x="4" y="3" width="14" height="14" rx="1.5"/>',
+        "fma": '<polygon class="cg-shape" points="8,2 14,2 19,7 19,13 14,18 8,18 3,13 3,7"/>',
+        "divide": '<polygon class="cg-shape" points="2,10 6.5,3 15.5,3 20,10 15.5,17 6.5,17"/>',
         "scale": '<polygon class="cg-shape" points="11,3 20,10 11,17 2,10"/>',
         "output": '<rect class="cg-shape" x="1" y="4" width="20" height="12" rx="1"/>',
     }
-    labels = {"input": "Input", "add": "Addition", "product": "Product", "scale": "Constant factor", "output": "Output"}
+    labels = {"input": "Input", "constant": "Constant", "add": "Addition", "product": "Product",
+              "fma": "Fused multiply-add", "divide": "Division", "scale": "Constant factor", "output": "Output"}
+    present = {n.kind for n in (nodes or {}).values()}
+    shown = [k for k in samples if k in ("input", "add", "product", "scale", "output") or k in present]
     items = "".join(f'<li><svg class="cg-swatch cg-{kind}" viewBox="0 0 22 20" width="18" height="16" aria-hidden="true">'
-                    f'{samples[kind]}</svg>{labels[kind]}</li>' for kind in samples)
+                    f'{samples[kind]}</svg>{labels[kind]}</li>' for kind in shown)
     items += '<li><span class="cg-key-sign" aria-hidden="true">−</span>Subtracted</li>'
+    roles = {edge[3] for edge in edges or [] if len(edge) > 3}
+    for role, label in (("divisor", "Divisor"), ("addend", "Added term")):
+        if role in roles:
+            items += (f'<li><svg class="cg-swatch" viewBox="0 0 22 20" width="18" height="16" aria-hidden="true">'
+                      f'<path class="cg-edge {ROLES[role]}" d="M1,10h20"/></svg>{label}</li>')
     return f'<div class="cg-key" aria-label="Key to the drawing"><ul>{items}</ul></div>'

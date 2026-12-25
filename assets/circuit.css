@@ -55,6 +55,8 @@ body:not(.cg-live) .js-only, body.cg-live .nojs-only { display: none; }
 .cg-scale, .cg-coef { --c: var(--orange); }
 .cg-output { --c: var(--heading); }
 .cg-divide { --c: var(--red); }
+.cg-fma { --c: var(--green); }
+.cg-constant { --c: var(--yellow); }
 .cg .cg-shape { fill: color-mix(in srgb, var(--c) 13%, var(--panel)); stroke: color-mix(in srgb, var(--c) 60%, var(--line));
   stroke-width: 1.2; }
 .cg a.cg-node:hover .cg-shape, .cg a.cg-node:focus-visible .cg-shape,
@@ -63,6 +65,9 @@ body:not(.cg-live) .cg .cg-node:target .cg-shape, body.cg-live .cg .cg-node.is-s
 .cg a.cg-node:focus-visible { outline: none; }
 .cg-node { scroll-margin: 120px; }
 .cg-edge { fill: none; stroke: var(--line-strong); stroke-width: 1.2; }
+/* the divisor of a quotient and the addend of a fused multiply-add */
+.cg-edge.cg-divisor { stroke-dasharray: 5 3; }
+.cg-edge.cg-addend { stroke-dasharray: 0.5 3; stroke-linecap: round; stroke-width: 1.6; }
 body.cg-live .cg-edge.is-linked { stroke: var(--heading); stroke-width: 2; }
 body:not(.cg-live) .code-line:target, body.cg-live .code-line.is-selected {
   background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 3px 0 var(--heading); }

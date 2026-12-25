@@ -85,7 +85,8 @@ class Catalogue:
                 "record": record, "path": path, "file": file, "program": program, "analysis": analysis,
                 "algorithm": algorithm, "map": mapping,
                 "counts": {"products": analysis.products, "additions": analysis.additions_and_subtractions,
-                           "scalings": analysis.scalar_multiplications, "depth": analysis.depth},
+                           "scalings": analysis.scalar_multiplications, "depth": analysis.depth,
+                           "divisions": getattr(analysis, "divisions", 0), "fused": getattr(analysis, "fused", 0)},
             })
 
     def record(self, kind, key):
@@ -129,7 +130,8 @@ class Catalogue:
         return f"{DATABASE_REPOSITORY}/blob/{revision if clean else 'main'}/{path}"
 
     def located(self, citation):
-        """A link to a file in a cited repository, at the cited revision when there is one."""
+        """A link to a file in a cited repository at the cited revision, or None for a file cited without one,
+        since the site links files only at a recorded commit."""
         if citation.get("url"):
             return citation["url"]
         try:
@@ -140,7 +142,7 @@ class Catalogue:
         if not repo:
             return None
         if citation.get("path"):
-            return f"{repo}/blob/{citation.get('revision') or 'HEAD'}/{citation['path']}"
+            return f"{repo}/blob/{citation['revision']}/{citation['path']}" if citation.get("revision") else None
         return repo
 
     def lean_link(self, entry):
@@ -207,6 +209,8 @@ def line_targets(program, full):
     if not full:
         return targets
     alias = {name: f"n-{name}" for names in program.inputs for name in names}
+    for name, number in getattr(program, "constant_lines", {}).items():
+        alias[name] = targets[number] = f"n-{name}"
     for line in program.lines:
         alias[line.name] = alias[line.terms[0][1]] if line.is_copy else f"n{line.number}"
         targets[line.number] = alias[line.name]
@@ -232,6 +236,11 @@ def code_block(program, full):
                 target = f"n-{word}" if number in program.input_lines else f"n-out{k}"
                 names.append(f'<a href="#{target}">{escape(word)}</a>')
             body = f'<span class="kw">{escape(words[0])}</span> ' + " ".join(names)
+        elif full and number in getattr(program, "constant_lines", {}).values():
+            # constant name = value, with the name linked to its node
+            keyword, name, rest = text.split(None, 2)
+            body = (f'<span class="kw">{escape(keyword)}</span> <a href="#n-{escape(name)}">{escape(name)}</a> '
+                    f'{escape(rest)}')
         else:
             body = escape(text)
         target = targets.get(number)
@@ -273,7 +282,7 @@ def fragment(catalogue, entry, link_root=None, asset_root="../assets/"):
     links = ([f'<a href="{escape(lean)}">Lean proof ↗</a>'] if lean else []) + [
         f'<a href="{escape(catalogue.source_link(entry))}">Source ↗</a>',
         f'<a href="{escape(file)}" download>{escape(file)} ↓</a>']
-    key = drawing.key() if full else ""
+    key = drawing.key(*drawing.build(program, catalogue.checker)) if full else ""
     body = f"""<div class="cg-page">
 <div class="cg-heading"><div><nav class="crumbs" aria-label="Breadcrumb">{crumbs(catalogue, entry, link_root)}</nav>
 <h1>{escape(record["name"])}</h1>{summary}</div>

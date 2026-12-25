@@ -55,6 +55,13 @@ class Pages(unittest.TestCase):
         self.assertNotIn('href="../../maps/', page)
         self.assertTrue((self.out / "assets" / "palette.css").is_file())
 
+    def test_program_pane_links_constants(self):
+        program = self.catalogue.checker.parse("input x y\nconstant half = 1/2\noutput z\nq = x / y\nz = q - half\n")
+        self.assertEqual(viewer.line_targets(program, True), {2: "n-half", 4: "n4", 5: "n5"})
+        block = viewer.code_block(program, True)
+        self.assertIn('<span class="kw">constant</span> <a href="#n-half">half</a> = 1/2', block)
+        self.assertIn('<a class="ln" href="#n-half" title="Show in the drawing">2</a>', block)
+
     def test_tex_is_left_for_the_site(self):
         self.assertEqual(viewer.tex("pairs $x_r - y$ & more"), 'pairs <span class="cg-tex">x_r - y</span> &amp; more')
 
@@ -65,6 +72,9 @@ class Pages(unittest.TestCase):
             "reference": "P000500", "revision": "abc", "path": "results/C/Main.lean"}}])
         link = self.catalogue.lean_link(entry)
         self.assertTrue(link.endswith("/blob/abc/results/C/Main.lean"), link)
+        # a file cited without a revision gets no link until its commit is recorded
+        del entry["record"]["evidence"][0]["citation"]["revision"]
+        self.assertIsNone(self.catalogue.lean_link(entry))
 
 
 class Errors(unittest.TestCase):

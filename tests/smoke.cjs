@@ -13,6 +13,14 @@ const edgeA = el("edge1", {edgeOf: ["n30", "n12"]});
 const line30 = el("L30", {getBoundingClientRect: () => ({top: 900}), querySelector: () => gutter30});
 const gutter30 = el(null, {attrs: {href: "#n30"}, closest: s => s === "a[href^='#']" ? gutter30 : null});
 line30.classList.add("code-line");
+// an algebraic constant with its line, its entry in the list of constants, and an edge into one of its scalings
+const constant = el("n-r", {inSvg: true, attrs: {href: "#L2"}, getBBox: () => ({x: 300, y: 40, width: 28, height: 16}), matches: s => s === "a"});
+const line2 = el("L2", {getBoundingClientRect: () => ({top: 140}), querySelector: () => null});
+line2.classList.add("code-line");
+const entry = el("cg-const-r");
+const scaled = el("edge2", {edgeOf: ["n12", "n14", "n-r"]});
+const link = {getAttribute: k => k === "href" ? "#n-r" : null};
+el("cg-constants", {addEventListener: on(null, "constants")});
 const viewport = el("cg-viewport", {clientWidth: 800, clientHeight: 600, querySelector: () => svg, addEventListener: on(null, "viewport"), getBoundingClientRect: () => ({left: 10, top: 100})});
 let scrolled = null;
 const pane = {getBoundingClientRect: () => ({top: 100}), scrollTop: 0, clientHeight: 600, scrollTo: o => { scrolled = o; }, addEventListener: on(null, "pane")};
@@ -51,4 +59,9 @@ listeners.get("cg-zoom-in:click")();
 out.zoomIn = vb();
 listeners.get("cg-fit:click")();
 out.fit = vb();
+let followed = true;
+listeners.get("constants:click")({target: {closest: () => link}, preventDefault() { followed = false; }});
+out.constant = [constant.classList.contains("is-selected"), entry.classList.contains("is-selected"),
+  line2.classList.contains("is-selected"), scaled.classList.contains("is-linked"), node.classList.contains("is-selected")];
+out.constantLink = [followed, location.hash];
 console.log(JSON.stringify(out));

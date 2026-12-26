@@ -38,6 +38,11 @@ class Script(unittest.TestCase):
         x, y, w, h = self.out["fit"]
         self.assertTrue(x <= 0 and y <= 0 and x + w >= 600 and y + h >= 1200)
 
+    def test_constant_entry_selects_node_line_and_scalings(self):
+        # the constant, its entry, its line, and the edge into its scaling are marked, and the earlier node is not
+        self.assertEqual(self.out["constant"], [True, True, True, True, False])
+        self.assertEqual(self.out["constantLink"], [False, "#L2"])
+
     def test_drag_suppresses_the_click(self):
         prevented, selected = self.out["clickAfterDrag"]
         self.assertTrue(prevented)

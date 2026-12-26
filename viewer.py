@@ -2,9 +2,12 @@
 side by side, with the key in a corner of the drawing and links to the program's sources below.
 
 The circuit-text format belongs to the database, so every program is parsed by the checker in the checkout's
-tools/circuits.py, which also supplies the counts shown in the toolbar and the bands of the drawing.
+tools/circuits.py, which also supplies the counts shown in the toolbar and the bands of the drawing. A program with
+algebraic constants lists them under its text, each with its polynomial, or its definition in earlier constants, and
+its decimal approximation. The formulas are left as TeX for a page that typesets them, as the catalogue site does.
 """
 
+from collections import Counter
 from html import escape
 import importlib.util
 import re
@@ -203,6 +206,66 @@ def tex(text):
                    else escape(part) for part in re.split(r"(\$[^$]+\$)", text))
 
 
+def tex_name(name):
+    """A name of the program in TeX: a letter followed by digits as the letter with a subscript, a single letter as
+    itself, and any other name as italic text."""
+    match = re.fullmatch(r"([A-Za-z])([0-9]+)", name)
+    if match:
+        letter, digits = match.groups()
+        return f"{letter}_{digits}" if len(digits) == 1 else f"{letter}_{{{digits}}}"
+    return name if len(name) == 1 else r"\mathit{" + name.replace("_", r"\_") + "}"
+
+
+def polynomial_tex(poly, names):
+    """A polynomial in TeX, with its terms by decreasing degree. The polynomial maps each monomial, a tuple of indices
+    into names with one entry for each factor, to its rational coefficient."""
+    def number(c):
+        return str(c.numerator) if c.denominator == 1 else rf"\tfrac{{{c.numerator}}}{{{c.denominator}}}"
+
+    def power(k, e):
+        return tex_name(names[k]) + ("" if e == 1 else f"^{e}" if e < 10 else f"^{{{e}}}")
+
+    terms = sorted(poly.items(), key=lambda t: (-len(t[0]), [-t[0].count(k) for k in range(len(names))]))
+    out = ""
+    for monomial, c in terms:
+        factors = " ".join(power(k, e) for k, e in sorted(Counter(monomial).items()))
+        body = number(abs(c)) if not factors else factors if abs(c) == 1 else number(abs(c)) + factors
+        out += ("-" if c < 0 else "") + body if not out else (" - " if c < 0 else " + ") + body
+    return out or "0"
+
+
+def constant_formula(program, name, checker):
+    """An algebraic constant's polynomial in TeX, read from its line as the checker reads it, as the root of that
+    polynomial, or as the constant's definition in earlier constants when the polynomial involves them."""
+    names = list(program.algebraic)
+    names = names[:names.index(name) + 1]
+    local = checker.polynomial(program.algebraic[name].text, names)
+    me = len(names) - 1
+    if all(i == me for monomial in local for i in monomial):
+        return f"root of ${polynomial_tex(local, names)}$"
+    # the polynomial is a*c + q with q in earlier constants, which defines c as -q/a
+    lead = local[(me,)]
+    value = {monomial: -c / lead for monomial, c in local.items() if monomial != (me,)}
+    return rf"${tex_name(name)} \coloneqq {polynomial_tex(value, names)}$"
+
+
+def constants_list(program, checker, full):
+    """The algebraic constants of a program, each linked to its node, or to its line when the drawing is a summary,
+    with its formula and its approximation, or nothing for a program without them."""
+    algebraic = getattr(program, "algebraic", {})
+    if not algebraic:
+        return ""
+    items = []
+    for name, constant in algebraic.items():
+        href = f"#n-{name}" if full else f"#L{program.constant_lines[name]}"
+        items.append(f'<div class="cg-constant" id="{drawing.constant_entry(name)}"><dt><a href="{href}">'
+                     f'{escape(name)}</a></dt><dd>{tex(constant_formula(program, name, checker))}</dd>'
+                     f'<dd class="cg-approx">≈ {escape(constant.approximation)}</dd></div>')
+    return ('<section class="cg-constants" id="cg-constants" aria-label="Algebraic constants">'
+            '<div class="cg-program-head"><span>Algebraic constants</span></div>'
+            f'<dl>{"".join(items)}</dl></section>')
+
+
 def line_targets(program, full):
     """The drawing node that each program line links to, or None for a line without one."""
     targets = {}
@@ -237,9 +300,9 @@ def code_block(program, full):
                 names.append(f'<a href="#{target}">{escape(word)}</a>')
             body = f'<span class="kw">{escape(words[0])}</span> ' + " ".join(names)
         elif full and number in getattr(program, "constant_lines", {}).values():
-            # constant name = value, with the name linked to its node
-            keyword, name, rest = text.split(None, 2)
-            body = (f'<span class="kw">{escape(keyword)}</span> <a href="#n-{escape(name)}">{escape(name)}</a> '
+            # constant name = value, verbatim, with the name linked to its node
+            space, name, rest = re.fullmatch(r"constant([ \t]+)([A-Za-z][A-Za-z0-9_]*)(.*)", text).groups()
+            body = (f'<span class="kw">constant</span>{space}<a href="#n-{escape(name)}">{escape(name)}</a>'
                     f'{escape(rest)}')
         else:
             body = escape(text)
@@ -294,7 +357,8 @@ def fragment(catalogue, entry, link_root=None, asset_root="../assets/"):
 <div class="cg-zoom js-only" role="group" aria-label="Drawing view"><button type="button" id="cg-zoom-out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" id="cg-zoom-in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" id="cg-fit">Fit</button></div></div>
 <div class="cg-workspace"><div class="cg-stage"><div class="cg-viewport" id="cg-viewport">{svg}</div>{key}</div>
 <aside class="cg-program" id="program" aria-label="Program"><div class="cg-program-head"><span>Program</span></div>
-<div class="cg-code" tabindex="0"><pre><code>{code_block(program, full)}</code></pre></div></aside></div>
+<div class="cg-code" tabindex="0"><pre><code>{code_block(program, full)}</code></pre></div>
+{constants_list(program, catalogue.checker, full)}</aside></div>
 <div class="cg-bottom">{"".join(links)}</div>
 </section>
 </div>

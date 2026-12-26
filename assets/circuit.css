@@ -44,6 +44,16 @@ body:not(.cg-live) .cg-key { bottom: 22px; }
   color: var(--muted); border-right: 1px solid var(--line); user-select: none; }
 .code-line .cm { color: var(--muted); font-style: italic; }
 .code-line .kw { color: var(--heading); }
+/* the algebraic constants under the program, each with its formula and its approximation */
+.cg-constants { flex: none; max-height: 40%; overflow: auto; border-top: 1px solid var(--line); }
+.cg-constants .cg-program-head { position: sticky; top: 0; background: var(--panel); }
+.cg-constants dl { margin: 0; padding: 6px 0; }
+.cg-constant { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1px 12px; padding: 4px 12px; }
+.cg-constant dt { grid-row: span 2; min-width: 2.5em; font: 0.8rem/1.6 var(--mono); }
+.cg-constant dd { margin: 0; overflow-x: auto; font-size: 12px; line-height: 1.6; color: var(--ink); }
+.cg-constant .cg-approx { font: 11px/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+body:not(.cg-live) .cg-constant:target, body.cg-live .cg-constant.is-selected {
+  background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 3px 0 var(--heading); }
 .cg-bottom { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 2px 22px; font-size: 11px; color: var(--muted); }
 body:not(.cg-live) .js-only, body.cg-live .nojs-only { display: none; }
 

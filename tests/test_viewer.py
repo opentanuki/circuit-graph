@@ -9,6 +9,7 @@ import unittest
 
 from helpers import DATABASE, ROOT, needs_database
 import circuit_graph
+import drawing
 import viewer
 
 
@@ -40,8 +41,10 @@ class Pages(unittest.TestCase):
             self.assertIn('<script src="../../assets/circuit.js"></script>', body)
             self.assertIn(f'href="{viewer.DATABASE_REPOSITORY}/blob/', body)
             self.assertIn(f"{item['lines']} lines · {item['counts']['products']} products", body)
-            self.assertIn('class="cg-key"', body)
-            self.assertIn("Inputs at the top → outputs at the bottom", body)
+            # a circuit above the limit is summarized by bands, which need no key
+            full = len(program.lines) <= drawing.FULL_GRAPH_LIMIT
+            self.assertEqual('class="cg-key"' in body, full)
+            self.assertIn(viewer.DIRECTION[full], body)
             self.assertNotIn("<style>", body)
 
     def test_standalone_page(self):

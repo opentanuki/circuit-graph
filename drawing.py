@@ -5,9 +5,14 @@ the bottom. A bilinear circuit is drawn in three bands: the linear forms of the 
 second on the right, all products in one row, and the combinations of the products below them. Any other circuit is
 layered by the longest path from the inputs, and each constant is a small source in the layer just above its first
 use. Divisions are hexagons and fused multiply-adds octagons, and the divisor of a quotient and the addend of a fused
-multiply-add enter their node last, on dashed and dotted edges. Long edges pass through dummy points, one in each layer they cross, so
-that no edge runs through a node, and barycenter sweeps order each layer to reduce crossings. A larger circuit is
-summarized by the number of operations of each kind in each band.
+multiply-add enter their node last, on dashed and dotted edges. Long edges pass through dummy points, one in each
+layer they cross, so that no edge runs through a node, and barycenter sweeps order each layer to reduce crossings. A
+larger circuit is summarized by the number of operations of each kind in each band.
+
+A rational constant is labeled with its value and an algebraic constant with its name. A scaling by an algebraic
+constant is a diamond like any other multiplication by a constant, labeled with the constant's name. Only the scaled
+value enters it, since the label already names the factor, so a constant used only in scalings stays in the top row
+without edges. Selecting such a constant highlights the edges into its scalings instead.
 
 The limit of 400 operations follows from the spacing of the drawing. A circuit of that size spans thirty or more
 layers and dozens of slots per layer, a drawing thousands of pixels on a side with about a thousand edge segments, in
@@ -33,6 +38,9 @@ SIZES = {"input": (40, 22), "output": (40, 22), "add": (22, 22), "product": (22,
 KINDS = {"input": "Input", "constant": "Constant", "add": "Addition or subtraction", "product": "Product of two values",
          "scale": "Multiplication by a constant", "fma": "Fused multiply-add", "divide": "Division",
          "output": "Output"}
+PLURALS = {"input": "inputs", "constant": "constants", "add": "additions or subtractions",
+           "product": "products of two values", "scale": "multiplications by a constant", "fma": "fused multiply-adds",
+           "divide": "divisions", "output": "outputs"}
 # the operand that enters a node last, on an edge of its own style
 ROLES = {"divisor": "cg-divisor", "addend": "cg-addend"}
 VULGAR = {Fraction(1, 2): "½", Fraction(1, 3): "⅓", Fraction(2, 3): "⅔", Fraction(1, 4): "¼", Fraction(3, 4): "¾",
@@ -48,9 +56,14 @@ def factor_label(c):
 
 
 def value_label(c):
-    """The label of a constant, such as 1 or ½."""
+    """The label of a rational constant, such as 1 or ½."""
     c = Fraction(c)
     return VULGAR.get(c, str(c))
+
+
+def small_width(label):
+    """An upper estimate of the width of a label in the small font, in pixels."""
+    return 5.8 * len(label)
 
 
 class Node:
@@ -60,6 +73,8 @@ class Node:
         self.layer = 0
         self.x = 0.0
         self.badge = None
+        # the constant node of a scaling, whose selection highlights the edge into the scaling
+        self.factor = None
         self.width, self.height = SIZES[kind]
 
 
@@ -75,10 +90,14 @@ def build(program, circuits):
                         group=group, key=name)
             nodes[node.id] = node
             alias[name] = node.id
+    algebraic = getattr(program, "algebraic", {})
     for name, value in getattr(program, "constants", {}).items():
         number = program.constant_lines[name]
-        node = Node(f"n-{name}", "constant", value_label(value), f"constant {name} = {value}", f"#L{number}", number,
+        # an algebraic constant has no short value, so its pill shows its name and widens to fit it
+        label = name if name in algebraic else value_label(value)
+        node = Node(f"n-{name}", "constant", label, f"constant {name} = {value}", f"#L{number}", number,
                     group=len(program.inputs), key=name)
+        node.width = max(node.width, math.ceil(small_width(label) + 12))
         nodes[node.id] = node
         alias[name] = node.id
     for line in program.lines:
@@ -98,6 +117,15 @@ def build(program, circuits):
             x, y, w = line.args
             edges += [[alias[x], nid, Fraction(1), None], [alias[y], nid, Fraction(1), None],
                       [alias[w], nid, Fraction(1), "addend"]]
+        elif kind == "scaling":
+            # c * x or -c * x by an algebraic constant c, with the sign beside the edge from x
+            c, x = line.factors
+            label = f"×{c}"
+            node = Node(nid, "scale", label, line.text, f"#L{line.number}", line.number, key=line.name)
+            # the label stays inside the diamond, which is narrower than its middle above and below the center
+            node.width = max(node.width, math.ceil((small_width(label) + 2) / 0.6))
+            node.factor = alias[c]
+            edges.append([alias[x], nid, Fraction(-1 if line.coefficient < 0 else 1), None])
         elif line.is_product:
             node = Node(nid, "product", "×", line.text, f"#L{line.number}", line.number, key=line.name)
             if line.coefficient != 1:
@@ -237,9 +265,16 @@ def layout(program, analysis, circuits):
             out.append(gap)
         return out
 
+    # a node without edges, such as a constant used only in scalings, packs against the node before it
+    isolated = {nid for nid in nodes if not preds[nid] and not succs[nid]}
+
     def place(layer, desired):
         ids = layers[layer]
-        weights = [0.4 if nodes[i].kind == "dummy" else 1.0 for i in ids]
+        desired = list(desired)
+        for k in range(1, len(ids)):
+            if ids[k] in isolated:
+                desired[k] = desired[k - 1]
+        weights = [0.4 if nodes[i].kind == "dummy" else 0.01 if i in isolated else 1.0 for i in ids]
         for i, x in zip(ids, isotonic(desired, gaps(ids, layer), weights)):
             nodes[i].x = x
 
@@ -399,7 +434,9 @@ def svg(program, analysis, circuits, title):
         points = [exits[index]] + [(nodes[d].x, y_of(nodes[d])) for d in chain[1:-1]]
         points.append(entries[index])
         style = f" {ROLES[role]}" if role else ""
-        paths.append(f'<path class="cg-edge{style} e-{u} e-{v}" d="{curve(points)}"/>')
+        # the edge into a scaling also belongs to the constant that the scaling multiplies by
+        factor = f" e-{nodes[v].factor}" if nodes[v].factor else ""
+        paths.append(f'<path class="cg-edge{style} e-{u} e-{v}{factor}" d="{curve(points)}"/>')
         if abs(c) != 1:
             # the diamond sits on the last stretch of its edge, where it overlaps no node or other diamond
             spots = [bezier(points[-2], points[-1], t) for t in SPOTS]
@@ -441,9 +478,15 @@ def svg(program, analysis, circuits, title):
     return body, highlight_rules(program, nodes)
 
 
+def constant_entry(name):
+    """The id of an algebraic constant's entry in the list of constants beside the program."""
+    return f"cg-const-{name}"
+
+
 def highlight_rules(program, nodes):
-    """Style rules that highlight a node, its edges, and its program line together when either is the target. The
-    viewer script marks the page cg-live and highlights the selection itself, so these rules apply without it."""
+    """Style rules that highlight a node, its edges, and its program line together when either is the target, with
+    the entry of an algebraic constant in the list of constants. The viewer script marks the page cg-live and
+    highlights the selection itself, so these rules apply without it."""
     node_rules, line_rules, edge_rules = [], [], []
     for node in nodes.values():
         if node.kind == "dummy":
@@ -453,6 +496,8 @@ def highlight_rules(program, nodes):
         if node.line:
             node_rules.append(f"{scope} #{node.id} .cg-shape")
             line_rules.append(f"{scope} #L{node.line}")
+        if node.kind == "constant" and node.key in getattr(program, "algebraic", {}):
+            line_rules.append(f"{scope} #{constant_entry(node.key)}")
         edge_rules.append(f"{scope} .e-{node.id}")
     for group, names in enumerate(program.inputs):
         scope = f"body:not(.cg-live):has({','.join(f'#n-{name}:target' for name in names)})"
@@ -507,8 +552,9 @@ def summary_svg(program, analysis, circuits, title):
             if not n:
                 continue
             w = max(2.0, bar_width * n / widest)
+            label = KINDS[kind].lower() if n == 1 else PLURALS[kind]
             parts.append(f'<g class="cg-node cg-{kind}"><rect class="cg-shape" x="{x:.1f}" y="{y}" width="{w:.1f}" '
-                         f'height="18" rx="3"><title>{n} {KINDS[kind].lower()}{"s" if n != 1 else ""}</title></rect></g>')
+                         f'height="18" rx="3"><title>{n} {label}</title></rect></g>')
             x += w
         parts.append(f'<text class="cg-band-count" x="{x + 8:.1f}" y="{y + 9}">{sum(rows[band].values())}</text>')
     width = label_width + bar_width + 60

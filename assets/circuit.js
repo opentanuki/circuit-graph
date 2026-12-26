@@ -5,6 +5,7 @@
   const viewport = document.getElementById("cg-viewport");
   const svg = viewport && viewport.querySelector("svg");
   const pane = document.querySelector(".cg-program .cg-code");
+  const constants = document.getElementById("cg-constants");
   if (!svg || !pane || !svg.getAttribute("viewBox")) return;
   const [, , width, height] = svg.getAttribute("viewBox").split(/\s+/).map(Number);
   document.body.classList.add("cg-live");
@@ -56,7 +57,8 @@
     const top = line.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
     pane.scrollTo({top: Math.max(0, top - pane.clientHeight / 3), behavior: "smooth"});
   }
-  // mark a node with its incoming and outgoing edges and its program line, and bring them into view
+  // mark a node with its incoming and outgoing edges, its program line, and the entry of a constant in the list of
+  // constants, and bring them into view
   function select(nodeId, lineId, {pan = false, scroll = true} = {}) {
     for (const el of marked) el.classList.remove("is-selected", "is-linked");
     marked = [];
@@ -69,6 +71,11 @@
         marked.push(edge);
       }
       if (pan) { const b = node.getBBox(); panTo(b.x + b.width / 2, b.y + b.height / 2); }
+      const entry = nodeId.startsWith("n-") && document.getElementById("cg-const-" + nodeId.slice(2));
+      if (entry) {
+        entry.classList.add("is-selected");
+        marked.push(entry);
+      }
     }
     if (line) {
       line.classList.add("is-selected");
@@ -98,6 +105,14 @@
     if (a) e.preventDefault();
     else if (!window.getSelection().isCollapsed) return;
     selectLine(line, a, {pan: true, scroll: false});
+  });
+
+  // a constant in the list of constants selects its node and its line in place
+  constants?.addEventListener("click", e => {
+    const a = e.target.closest("a[href^='#']"), node = a && inDrawing(target(a));
+    if (!node) return;
+    e.preventDefault();
+    select(node.id, target(node), {pan: true});
   });
 
   viewport.addEventListener("dragstart", e => e.preventDefault());

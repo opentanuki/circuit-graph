@@ -118,7 +118,7 @@ def build(program, circuits):
             edges += [[alias[x], nid, Fraction(1), None], [alias[y], nid, Fraction(1), None],
                       [alias[w], nid, Fraction(1), "addend"]]
         elif kind == "scaling":
-            # c * x or -c * x by an algebraic constant c, with the sign beside the edge from x
+            # c * x or -c * x by an algebraic constant c, with the sign on the edge from x
             c, x = line.factors
             label = f"×{c}"
             node = Node(nid, "scale", label, line.text, f"#L{line.number}", line.number, key=line.name)
@@ -361,22 +361,48 @@ def exit_points(nodes, chains):
     return points
 
 
+def segment(p0, p1):
+    """The exact control points serialized in the SVG, including its coordinate precision."""
+    x0, y0 = p0
+    x1, y1 = p1
+    mid = round((y0 + y1) / 2, 1)
+    return (round(x0, 1), round(y0, 1)), (round(x0, 1), mid), (round(x1, 1), mid), (round(x1, 1), round(y1, 1))
+
+
 def curve(points):
-    (x0, y0), out = points[0], [f"M{points[0][0]:.1f},{points[0][1]:.1f}"]
-    for x1, y1 in points[1:]:
-        dy = (y1 - y0) / 2
-        out.append(f"C{x0:.1f},{y0 + dy:.1f} {x1:.1f},{y1 - dy:.1f} {x1:.1f},{y1:.1f}")
-        x0, y0 = x1, y1
-    return " ".join(out)
+    result = [f"M{points[0][0]:.1f},{points[0][1]:.1f}"]
+    for a, b in zip(points, points[1:]):
+        result.append("C" + " ".join(f"{x:.1f},{y:.1f}" for x, y in segment(a, b)[1:]))
+    return " ".join(result)
+
+
+def evaluate(cubic, t):
+    (x0, y0), (_, mid), _, (x1, y1) = cubic
+    s = 1 - t
+    return x0 + (x1 - x0) * t * t * (3 - 2 * t), s ** 3 * y0 + 3 * s * t * mid + t ** 3 * y1
 
 
 def bezier(p0, p1, t):
-    (x0, y0), (x1, y1) = p0, p1
-    dy = (y1 - y0) / 2
-    c0, c1 = (x0, y0 + dy), (x1, y1 - dy)
-    s = 1 - t
-    return (s ** 3 * x0 + 3 * s * s * t * c0[0] + 3 * s * t * t * c1[0] + t ** 3 * x1,
-            s ** 3 * y0 + 3 * s * s * t * c0[1] + 3 * s * t * t * c1[1] + t ** 3 * y1)
+    return evaluate(segment(p0, p1), t)
+
+
+def sign_position(points, free, nearby, index):
+    """Stay on the wire. Prefer a clear spot near the target, then move upstream."""
+    fallback = None
+    for a, b in reversed(list(zip(points, points[1:]))):
+        cubic = segment(a, b)
+        for step in range(17, 2, -1):
+            x, y = evaluate(cubic, step / 20)
+            if not free(x, y, 7, 7):
+                continue
+            if fallback is None:
+                fallback = x, y
+            col, row = int(x // 8), int(y // 8)
+            if all(i == index or (x - u) ** 2 + (y - v) ** 2 >= 8 ** 2
+                   for a1 in (col - 1, col, col + 1) for b1 in (row - 1, row, row + 1)
+                   for i, u, v in nearby.get((a1, b1), ())):
+                return x, y
+    return fallback or bezier(points[-2], points[-1], 0.8)
 
 
 def polygon(points):
@@ -430,6 +456,9 @@ def svg(program, analysis, circuits, title):
     def free(x, y, w, h):
         return all(abs(x - a) >= w + b or abs(y - c) >= h + d for a, c, b, d in placed)
 
+    signed = any(edge[2] < 0 for edge in edges)
+    nearby = defaultdict(list)
+    negatives = []
     for index, ((u, v, c, role), chain) in enumerate(zip(edges, chains)):
         points = [exits[index]] + [(nodes[d].x, y_of(nodes[d])) for d in chain[1:-1]]
         points.append(entries[index])
@@ -446,18 +475,23 @@ def svg(program, analysis, circuits, title):
             placed.append((x, y, 13, 8))
             marks.append(diamond(x, y, factor_label(c)))
         if c < 0:
-            # a minus sign beside the edge where it enters, on the side away from where the edge comes from
-            (x0, y0), (x1, y1) = points[-2], points[-1]
-            side = 1 if x0 <= x1 else -1
-            target = nodes[v]
-            if target.kind == "add":
-                # just outside the circle, beside the edge
-                r = target.width / 2 + 6
-                ux, uy = (x1 - target.x) / (r - 6), (y1 - y_of(target)) / (r - 6)
-                mx, my = target.x + r * ux + side * 5, round(y_of(target) + r * uy - 2) + 0.5
-            else:
-                mx, my = x1 + side * 8, round(y1 - 7) + 0.5
-            marks.append(f'<path class="cg-sign" d="M{mx - 4:.1f},{my:.1f}h8"/>')
+            negatives.append((index, points, f"e-{u} e-{v}{factor}"))
+        if not signed:
+            continue
+        # Samples screen out nearby wires. The center itself always comes from the cubic.
+        for a, b in zip(points, points[1:]):
+            cubic = segment(a, b)
+            steps = max(1, math.ceil(math.dist(a, b) / 5))
+            for k in range(steps + 1):
+                x, y = evaluate(cubic, k / steps)
+                nearby[int(x // 8), int(y // 8)].append((index, x, y))
+    for index, points, classes in negatives:
+        x, y = sign_position(points, free, nearby, index)
+        placed.append((x, y, 6, 6))
+        # Mask the wire beneath the horizontal stroke so it cannot read as a plus.
+        marks.append(f'<g class="cg-negative" transform="translate({x:.4f} {y:.4f})">'
+                     f'<circle class="cg-sign-ring {classes}" r="5.5"/>'
+                     '<path class="cg-sign" d="M-3,0h6"/></g>')
     shapes = []
     for node in nodes.values():
         if node.kind == "dummy":

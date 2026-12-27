@@ -31,7 +31,8 @@
 .cg-key ul { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; padding: 0; list-style: none;
   font-size: 10px; color: var(--muted); }
 .cg-key li { display: flex; align-items: center; gap: 5px; }
-.cg-key-sign { display: inline-block; width: 18px; text-align: center; color: var(--ink); font-weight: 700; }
+.cg-key-sign { display: inline-grid; place-items: center; width: 12px; height: 12px; margin: 0 3px;
+  border: 1px solid var(--line-strong); border-radius: 50%; background: var(--bg); color: var(--ink); font: 700 11px/1 var(--sans); }
 body:not(.cg-live) .cg-key { bottom: 22px; }
 .cg-program { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line);
   background: var(--panel); }
@@ -78,7 +79,7 @@ body:not(.cg-live) .cg .cg-node:target .cg-shape, body.cg-live .cg .cg-node.is-s
 /* the divisor of a quotient and the addend of a fused multiply-add */
 .cg-edge.cg-divisor { stroke-dasharray: 5 3; }
 .cg-edge.cg-addend { stroke-dasharray: 0.5 3; stroke-linecap: round; stroke-width: 1.6; }
-body.cg-live .cg-edge.is-linked { stroke: var(--heading); stroke-width: 2; }
+body.cg-live .cg-edge.is-linked, body.cg-live .cg-sign-ring.is-linked { stroke: var(--heading); stroke-width: 2; }
 body:not(.cg-live) .code-line:target, body.cg-live .code-line.is-selected {
   background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 3px 0 var(--heading); }
 body.cg-live .code-line { cursor: pointer; }
@@ -86,7 +87,9 @@ body.cg-live .code-line:hover:not(.is-selected) { background: color-mix(in srgb,
 .cg-label { fill: var(--ink); font: 11px var(--sans); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .cg-symbol { font-size: 13px; }
 .cg-small { font-size: 9.5px; }
-.cg-sign { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
+.cg-negative { pointer-events: none; }
+.cg-sign-ring { fill: var(--bg); stroke: var(--line-strong); stroke-width: 1.2; }
+.cg-sign { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; }
 .cg-band-label { fill: var(--muted); font: 12px var(--sans); text-anchor: end; dominant-baseline: central; }
 .cg-band-count { fill: var(--muted); font: 11px var(--sans); dominant-baseline: central; }
 .cg-swatch .cg-shape { fill: color-mix(in srgb, var(--c) 35%, var(--panel)); stroke: var(--c); stroke-width: 1; }

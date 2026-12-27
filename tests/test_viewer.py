@@ -69,7 +69,8 @@ class Pages(unittest.TestCase):
         self.assertEqual(viewer.tex("pairs $x_r - y$ & more"), 'pairs <span class="cg-tex">x_r - y</span> &amp; more')
 
     def test_lean_link_follows_formalizations(self):
-        entry = dict(self.catalogue.entries[0])
+        # Real circuits can acquire independent proofs through the verification index.
+        entry = {"record": {"id": "test-circuit", "algorithm": "test-algorithm"}}
         self.assertIsNone(self.catalogue.lean_link(entry))
         entry["record"] = dict(entry["record"], evidence=[{"role": "formalization", "citation": {
             "reference": "P000500", "revision": "abc", "path": "results/C/Main.lean"}}])

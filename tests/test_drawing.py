@@ -1,7 +1,9 @@
 """Layout and SVG of circuit drawings, from programs parsed by the database's checker."""
 
+import math
 import re
 import unittest
+import xml.etree.ElementTree as ET
 
 from helpers import needs_database, checker
 import drawing
@@ -90,6 +92,27 @@ class Layout(unittest.TestCase):
         self.assertIn("body:not(.cg-live):has(#n8:target,#L8:target) #n8 .cg-shape", rules)
         self.assertIn("body:not(.cg-live):has(#n8:target,#L8:target) .e-n8", rules)
         self.assertNotRegex(svg, r"#[0-9a-fA-F]{6}")
+
+    def test_subtractions_centered_on_serialized_wire(self):
+        for text in (KARATSUBA, SQUARE, EXTENDED, "input a b c d e\noutput f\nf = a - b - 2*c - d - e\n"):
+            program, analysis, (_, edges, _, _, _, _) = self.laid_out(text)
+            root = ET.fromstring(drawing.svg(program, analysis, self.circuits, "Signed")[0])
+            signs = root.findall('.//*[@class="cg-negative"]')
+            negative = [i for i, edge in enumerate(edges) if edge[2] < 0]
+            self.assertEqual(len(signs), len(negative))
+            for i, marker in zip(negative, signs):
+                wire = root[1][i]
+                self.assertEqual(marker[0].get("class").split()[1:], wire.get("class").split()[1:])
+                x, y = map(float, marker.get("transform")[10:-1].split())
+                # Independently evaluate the cubic commands in the actual emitted path.
+                coords = list(map(float, re.findall(r"-?\d+[.]\d+", wire.get("d"))))
+                def distance(j, t):
+                    s = 1 - t
+                    weights = (s**3, 3*s*s*t, 3*s*t*t, t**3)
+                    point = [sum(w * coords[j + k + 2*m] for m, w in enumerate(weights)) for k in (0, 1)]
+                    return math.dist((x, y), point)
+                self.assertLess(min(distance(j, k/20) for j in range(0, len(coords)-2, 6)
+                                    for k in range(1, 20)), 0.0001)
 
     def test_band_summary_above_the_limit(self):
         lines = ["input x", "input y", "output z", "p0 = x * y"]

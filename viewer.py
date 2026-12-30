@@ -26,8 +26,14 @@ class DatabaseError(Exception):
     """The database checkout lacks a record, a file, or the circuit checker that the tool needs."""
 
 
+# the C parser when PyYAML has it, which reads the same documents as the pure Python one many times faster
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+IDENTIFIER = re.compile(r"^id: (\S+)\s*$", re.M)
+ALGORITHM_ID = re.compile(r"\bA\d{6}\b")
+
+
 def read_yaml(path):
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=LOADER)
 
 
 def load_checker(database):
@@ -47,13 +53,17 @@ def load_checker(database):
     return module
 
 
-def records(database, kind):
-    """Records of one type, stored as id.yml or slug.yml, or as kind.yml in a directory, with their paths."""
+def record_paths(database, kind):
+    """The files of the records of one type, stored as id.yml or slug.yml, or as kind.yml in a directory."""
     directory = database / f"{kind}s"
     if not directory.is_dir():
         return []
-    paths = sorted(directory.glob("*.yml")) + sorted(directory.rglob(f"*/{kind}.yml"))
-    return [(read_yaml(path), path) for path in paths]
+    return sorted(directory.glob("*.yml")) + sorted(directory.rglob(f"*/{kind}.yml"))
+
+
+def records(database, kind):
+    """Records of one type with their paths."""
+    return [(read_yaml(path), path) for path in record_paths(database, kind)]
 
 
 def find(database, kind, key):
@@ -66,7 +76,11 @@ def find(database, kind, key):
 
 
 class Catalogue:
-    """The circuits of a database checkout with their parsed programs, and lookups of the records they name."""
+    """The circuits of a database checkout, and lookups of the records they name.
+
+    Every lookup goes through an index that one pass over a record type builds when it is first needed, so that the
+    cost of a build grows with the number of records rather than with circuits times records. A circuit's program is
+    parsed and analyzed only when its entry is first used, so building a few circuits does not parse them all."""
 
     def __init__(self, database):
         self.database = database.resolve()
@@ -74,38 +88,72 @@ class Catalogue:
             raise DatabaseError(f"{database} is not a database checkout with a circuits directory")
         self.checker = load_checker(self.database)
         self.cache = {}
-        self.entries = []
-        for record, path in records(self.database, "circuit"):
+        self.circuits = records(self.database, "circuit")
+        self._entries = {}
+
+    def _index(self, kind):
+        """The path of every record of one type, by identifier, from one reading of each file."""
+        if ("index", kind) not in self.cache:
+            index = {}
+            for path in record_paths(self.database, kind):
+                found = IDENTIFIER.search(path.read_text(encoding="utf-8"))
+                if found:
+                    index.setdefault(found[1], path)
+            self.cache[("index", kind)] = index
+        return self.cache[("index", kind)]
+
+    def record(self, kind, key):
+        if (kind, key) not in self.cache:
+            path = self._index(kind).get(key)
+            if path is None:
+                raise DatabaseError(f"{self.database} has no {kind} record {key}")
+            self.cache[(kind, key)] = read_yaml(path)
+        return self.cache[(kind, key)]
+
+    def entry(self, record, path):
+        """The circuit with its parsed program, analysis, algorithm, and map, prepared on first use."""
+        if record["id"] not in self._entries:
             file = path.parent / record["file"]
             try:
                 program = self.checker.parse(file.read_text(encoding="utf-8"))
             except (OSError, self.checker.CircuitError) as error:
                 raise DatabaseError(f"{file}: {error}") from error
             analysis = self.checker.analyze(program)
-            algorithm = self.record("algorithm", record["algorithm"])
-            mapping = self.record("map", algorithm["map"])
-            self.entries.append({
+            self._entries[record["id"]] = {
                 "record": record, "path": path, "file": file, "program": program, "analysis": analysis,
-                "algorithm": algorithm, "map": mapping,
+                **self.names(record),
                 "counts": {"products": analysis.products, "additions": analysis.additions_and_subtractions,
                            "scalings": analysis.scalar_multiplications, "depth": analysis.depth,
                            "divisions": getattr(analysis, "divisions", 0), "fused": getattr(analysis, "fused", 0)},
-            })
+            }
+        return self._entries[record["id"]]
 
-    def record(self, kind, key):
-        if (kind, key) not in self.cache:
-            self.cache[(kind, key)] = find(self.database, kind, key)
-        return self.cache[(kind, key)]
+    def names(self, record):
+        """The algorithm and the map that a circuit record names."""
+        algorithm = self.record("algorithm", record["algorithm"])
+        return {"algorithm": algorithm, "map": self.record("map", algorithm["map"])}
+
+    @property
+    def entries(self):
+        """Every circuit, in the order of its record files."""
+        return [self.entry(record, path) for record, path in self.circuits]
+
+    def located_records(self, keys):
+        """The records and paths of the circuits named by slug or identifier, in the order given."""
+        by_key = {}
+        for record, path in self.circuits:
+            by_key.setdefault(record["id"], (record, path))
+            by_key.setdefault(record["slug"], (record, path))
+        out = []
+        for key in keys:
+            if key not in by_key:
+                raise DatabaseError(f"no circuit has the slug or identifier {key}")
+            out.append(by_key[key])
+        return out
 
     def select(self, keys):
         """The circuits named by slug or identifier, in the order given."""
-        out = []
-        for key in keys:
-            entry = next((e for e in self.entries if key in (e["record"]["id"], e["record"]["slug"])), None)
-            if entry is None:
-                raise DatabaseError(f"no circuit has the slug or identifier {key}")
-            out.append(entry)
-        return out
+        return [self.entry(record, path) for record, path in self.located_records(keys)]
 
     def owner(self, mapping):
         """The object whose operation a map is, or the object of its first input."""
@@ -124,12 +172,28 @@ class Catalogue:
             return None
         return run.stdout.strip() if run.returncode == 0 else None
 
+    def revisions(self):
+        """The last commit that changed each file under circuits/, and the files that differ from HEAD, from one
+        git log and one git diff, or None when git cannot read the checkout."""
+        if "revisions" not in self.cache:
+            log = self.git("log", "--format=%x00%H", "--name-only", "--", "circuits")
+            changed = self.git("diff", "--name-only", "HEAD", "--", "circuits")
+            last, commit = {}, None
+            for line in (log or "").splitlines():
+                if line.startswith("\x00"):
+                    commit = line[1:]
+                elif line and commit:
+                    last.setdefault(line, commit)
+            self.cache["revisions"] = (last, set((changed or "").splitlines()) if changed is not None else None)
+        return self.cache["revisions"]
+
     def source_link(self, entry):
         """The program file in the database repository, at the last commit that changed it when the checkout holds
         that version, and on the main branch otherwise."""
         path = entry["file"].relative_to(self.database).as_posix()
-        revision = self.git("log", "-1", "--format=%H", "--", path)
-        clean = revision and self.git("diff", "--quiet", "HEAD", "--", path) is not None
+        last, changed = self.revisions()
+        revision = last.get(path)
+        clean = revision and changed is not None and path not in changed
         return f"{DATABASE_REPOSITORY}/blob/{revision if clean else 'main'}/{path}"
 
     def located(self, citation):
@@ -148,12 +212,29 @@ class Catalogue:
             return f"{repo}/blob/{citation['revision']}/{citation['path']}" if citation.get("revision") else None
         return repo
 
+    def naming_results(self):
+        """The result files whose text names each algorithm identifier, in file order, from one reading of each."""
+        if "naming" not in self.cache:
+            naming = {}
+            for path in sorted((self.database / "results").glob("*.yml")):
+                for key in set(ALGORITHM_ID.findall(path.read_text(encoding="utf-8"))):
+                    naming.setdefault(key, []).append(path)
+            self.cache["naming"] = naming
+        return self.cache["naming"]
+
     def lean_link(self, entry):
         """A Lean proof of the circuit: a formalization or proof-assistant verification that the circuit record cites
         or that names the circuit as a target, or else one cited by a result that names the circuit's algorithm."""
         record = entry["record"]
         if "verifications" not in self.cache:
             self.cache["verifications"] = {v["id"]: v for v, _ in records(self.database, "verification")}
+            targeting = {}
+            for check in self.cache["verifications"].values():
+                for target in check.get("targets") or [check.get("target", {})]:
+                    checks = targeting.setdefault(target.get("circuit"), [])
+                    if target.get("circuit") and check not in checks:
+                        checks.append(check)
+            self.cache["targeting"] = targeting
         verifications = self.cache["verifications"]
 
         def from_verification(check, key):
@@ -179,15 +260,12 @@ class Catalogue:
         link = from_evidence(record.get("evidence", []), record["id"])
         if link:
             return link
-        for check in verifications.values():
-            if any(t.get("circuit") == record["id"] for t in check.get("targets") or [check.get("target", {})]):
-                link = from_verification(check, record["id"])
-                if link:
-                    return link
+        for check in self.cache["targeting"].get(record["id"], []):
+            link = from_verification(check, record["id"])
+            if link:
+                return link
         # only results whose text names the algorithm are parsed
-        for path in sorted((self.database / "results").glob("*.yml")):
-            if record["algorithm"] not in path.read_text(encoding="utf-8"):
-                continue
+        for path in self.naming_results().get(record["algorithm"], []):
             result = read_yaml(path)
             named = set(result.get("algorithms", []))
             value = result.get("value")
@@ -328,9 +406,10 @@ def crumbs(catalogue, entry, link_root):
     return " › ".join(parts) + f' › {escape(entry["record"]["name"])}'
 
 
-def fragment(catalogue, entry, link_root=None, asset_root="../assets/"):
-    """The body of a circuit page and the style rules for its head: the heading, then the viewer with the drawing
-    and the program, the key, and the links below it."""
+def drawn(catalogue, entry):
+    """The parts of a circuit page that come from its program and its name alone: the drawing and its style rules,
+    the key, the program text, the list of constants, and the counts in the toolbar. They are the costly part of a
+    page, so a build can keep them while the links around them change."""
     record, program = entry["record"], entry["program"]
     full = len(program.lines) <= drawing.FULL_GRAPH_LIMIT
     title = f"Drawing of the circuit {record['name']}"
@@ -338,14 +417,26 @@ def fragment(catalogue, entry, link_root=None, asset_root="../assets/"):
         svg, rules = drawing.svg(program, entry["analysis"], catalogue.checker, title)
     else:
         svg, rules = drawing.summary_svg(program, entry["analysis"], catalogue.checker, title), ""
+    return {"full": full, "svg": svg, "rules": rules,
+            "key": drawing.key(*drawing.build(program, catalogue.checker)) if full else "",
+            "code": code_block(program, full), "constants": constants_list(program, catalogue.checker, full),
+            "lines": len(program.lines), "counts": entry["counts"]}
+
+
+def fragment(catalogue, entry, link_root=None, asset_root="../assets/", parts=None):
+    """The body of a circuit page and the style rules for its head: the heading, then the viewer with the drawing
+    and the program, the key, and the links below it. Given the parts that drawn() returns, the entry needs only
+    the circuit record, the program file, and the algorithm and map, and the program is not parsed again."""
+    record = entry["record"]
+    parts = parts or drawn(catalogue, entry)
+    full = parts["full"]
     file = record["file"]
     summary = f'<p class="cg-summary">{tex(record["summary"])}</p>' if record.get("summary") else ""
-    size = f"{len(program.lines)} lines · {entry['counts']['products']} products"
+    size = f"{parts['lines']} lines · {parts['counts']['products']} products"
     lean = catalogue.lean_link(entry)
     links = ([f'<a href="{escape(lean)}">Lean proof ↗</a>'] if lean else []) + [
         f'<a href="{escape(catalogue.source_link(entry))}">Source ↗</a>',
         f'<a href="{escape(file)}" download>{escape(file)} ↓</a>']
-    key = drawing.key(*drawing.build(program, catalogue.checker)) if full else ""
     body = f"""<div class="cg-page">
 <div class="cg-heading"><div><nav class="crumbs" aria-label="Breadcrumb">{crumbs(catalogue, entry, link_root)}</nav>
 <h1>{escape(record["name"])}</h1>{summary}</div>
@@ -355,15 +446,15 @@ def fragment(catalogue, entry, link_root=None, asset_root="../assets/"):
 <span class="cg-toolbar-help js-only">Drag to pan · scroll or pinch to zoom · select a node or a line</span>
 <span class="cg-toolbar-help nojs-only">Scroll the drawing to move around · select a node or a line</span>
 <div class="cg-zoom js-only" role="group" aria-label="Drawing view"><button type="button" id="cg-zoom-out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" id="cg-zoom-in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" id="cg-fit">Fit</button></div></div>
-<div class="cg-workspace"><div class="cg-stage"><div class="cg-viewport" id="cg-viewport">{svg}</div>{key}</div>
+<div class="cg-workspace"><div class="cg-stage"><div class="cg-viewport" id="cg-viewport">{parts["svg"]}</div>{parts["key"]}</div>
 <aside class="cg-program" id="program" aria-label="Program"><div class="cg-program-head"><span>Program</span></div>
-<div class="cg-code" tabindex="0"><pre><code>{code_block(program, full)}</code></pre></div>
-{constants_list(program, catalogue.checker, full)}</aside></div>
+<div class="cg-code" tabindex="0"><pre><code>{parts["code"]}</code></pre></div>
+{parts["constants"]}</aside></div>
 <div class="cg-bottom">{"".join(links)}</div>
 </section>
 </div>
 <script src="{asset_root}circuit.js"></script>"""
-    return body, rules
+    return body, parts["rules"]
 
 
 def standalone(body, rules, name, asset_root="../assets/"):

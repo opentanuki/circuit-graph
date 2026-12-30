@@ -48,16 +48,24 @@ VULGAR = {Fraction(1, 2): "½", Fraction(1, 3): "⅓", Fraction(2, 3): "⅔", Fr
 
 
 def factor_label(c):
-    """The label of a multiplication by |c|, such as ×2 or ½."""
-    c = abs(Fraction(c))
+    """The label of a multiplication by |c|, such as ×2 or ½, or by a constant that is not rational, such as an
+    element of a finite field, under its own spelling."""
+    try:
+        c = abs(Fraction(c))
+    except (TypeError, ValueError):
+        return f"×{c}"
     if c in VULGAR:
         return VULGAR[c]
     return f"×{c.numerator}" if c.denominator == 1 else f"×{c.numerator}/{c.denominator}"
 
 
 def value_label(c):
-    """The label of a rational constant, such as 1 or ½."""
-    c = Fraction(c)
+    """The label of a rational constant, such as 1 or ½, or of another constant, such as an element of a finite
+    field, under its own spelling."""
+    try:
+        c = Fraction(c)
+    except (TypeError, ValueError):
+        return str(c)
     return VULGAR.get(c, str(c))
 
 
